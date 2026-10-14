@@ -37,6 +37,10 @@ export const addToCart = catchAsync(async (req, res, next) => {
     return next(new AppError('Product ID is required', 400));
   }
 
+  if (quantity < 1) {
+    return next(new AppError('Quantity must be at least 1', 400));
+  }
+
   const cart = await Cart.findOne({
     user: req.user.id,
   });
@@ -67,6 +71,20 @@ export const addToCart = catchAsync(async (req, res, next) => {
   if (!product) {
     return next(new AppError('Product not found', 404));
   }
+
+  // -----------------------------------------
+  // STOCK VALIDATION (Backend protection)
+  // -----------------------------------------
+  if (product.stock === 0) {
+    return next(new AppError('This product is out of stock', 400));
+  }
+
+  if (quantity > product.stock) {
+    return next(
+      new AppError(`Only ${product.stock} units are available in stock`, 400),
+    );
+  }
+  // -----------------------------------------
 
   let userCart = cart;
 
@@ -100,7 +118,7 @@ export const addToCart = catchAsync(async (req, res, next) => {
 
   res.status(201).json({
     status: 'success',
-    results: userCart.length,
+    results: userCart.items.length,
     data: {
       cart: userCart,
     },
@@ -122,6 +140,50 @@ export const updateCartItem = catchAsync(async (req, res, next) => {
   if (!item) {
     return next(new AppError('Product not found in the cart', 404));
   }
+
+  // -----------------------------------------
+  // CALCULATE TARGET QUANTITY FOR VALIDATION
+  // -----------------------------------------
+  let targetQuantity = item.quantity;
+
+  if (action === 'increase') {
+    targetQuantity += quantity;
+  } else if (action === 'set') {
+    targetQuantity = quantity;
+  }
+
+  // -----------------------------------------
+  // STOCK VALIDATION FOR INCREASE / SET
+  // -----------------------------------------
+  if ((action === 'increase' || action === 'set') && targetQuantity > 0) {
+    const token = req.headers.authorization;
+
+    const response = await axios.get(
+      `${process.env.PRODUCT_SERVICE_URL}/api/v1/products/${productId}`,
+      {
+        headers: {
+          Authorization: token,
+        },
+      },
+    );
+
+    const product = response.data.data.product;
+
+    if (!product) {
+      return next(new AppError('Product not found', 404));
+    }
+
+    if (product.stock === 0) {
+      return next(new AppError('This product is out of stock', 400));
+    }
+
+    if (targetQuantity > product.stock) {
+      return next(
+        new AppError(`Only ${product.stock} units are available in stock`, 400),
+      );
+    }
+  }
+  // -----------------------------------------
 
   switch (action) {
     case 'increase':
@@ -149,18 +211,19 @@ export const updateCartItem = catchAsync(async (req, res, next) => {
       break;
 
     default:
-      return next(new AppError('Ivalid action', 400));
+      return next(new AppError('Invalid action', 400));
   }
 
+  // Recalculate totals if items still exist
   item.totalPrice = item.price * item.quantity;
 
   cart.totalQuantity = cart.items.reduce(
-    (total, item) => total + Number(item.quantity),
+    (total, cartItem) => total + Number(cartItem.quantity),
     0,
   );
 
   cart.totalPrice = cart.items.reduce(
-    (total, item) => total + Number(item.totalPrice),
+    (total, cartItem) => total + Number(cartItem.totalPrice),
     0,
   );
 
